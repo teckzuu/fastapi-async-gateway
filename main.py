@@ -5,7 +5,6 @@ from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
-from security_guardrails import enforce_input_guardrails
 from agent_service import stream_agent_response
 
 # 1. 日志与环境变量配置
@@ -68,7 +67,7 @@ async def fetch_post(req: FetchRequest):
 # 6. 新增：带工具调用与重试机制的流式大模型接口
 @app.post("/chat/stream", dependencies=[Depends(verify_api_key)])
 async def chat_stream_endpoint(req: AgentChatRequest):
-    safe_prompt = enforce_input_guardrails(req.prompt)  # 先过 OWASP + PDPA 安全门！
+    safe_prompt = enforce_input_guardrails(req.prompt)  # 先过 OWASP 注入拦截 + PDPA 个人隐私打码！
     return StreamingResponse(
         stream_agent_response(safe_prompt),
         media_type="text/event-stream",
