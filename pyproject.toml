@@ -10,6 +10,8 @@ requires-python = ">=3.14"
 dependencies = [
     "fastapi>=0.165.2",
     "httpx>=0.29.0",
+    "langchain-core>=1.9.2",
+    "langgraph>=1.2.25",
     "openai>=3.65.0",
     "pydantic>=2.14.4",
     "python-dotenv>=1.2.4",
