@@ -6,6 +6,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from agent_service import stream_agent_response
+from security_guardrails import enforce_input_guardrails
 
 # 1. 日志与环境变量配置
 logging.basicConfig(
@@ -48,8 +49,7 @@ async def health_check():
 # 5. 外部公开数据抓取接口（HTTPX 异步）
 @app.post("/fetch", response_model=PostResponse, dependencies=[Depends(verify_api_key)])
 async def fetch_post(req: FetchRequest):
-    domain = "https://typicode.com"
-    url = f"https://{domain}/posts/{req.post_id}"
+    url = f"https://jsonplaceholder.typicode.com/posts/{req.post_id}"
     logger.info(f"Fetching external post_id={req.post_id}")
 
     async with httpx.AsyncClient(timeout=5.0) as client:
