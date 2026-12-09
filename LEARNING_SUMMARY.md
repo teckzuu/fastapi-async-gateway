@@ -256,13 +256,32 @@ G7 的关键日志：`tool=submit_refund_request args={'order_id': 'SO-12345', '
 
 uv 环境：`uv 0.13.13`，`uv run python --version` → `Python 3.14.5`。`uv run` 自动同步 `pyproject.toml` 依赖。
 
+### live 模式（用户本地实跑，2026-12-09 09:58）— 最大缺口已补
+
+```
+.venv/Scripts/python.exe langgraph_m1_state.py
+→ 11 次 Groq chat/completions 全部 HTTP/1.1 200 OK
+→ PASS G1 … G7
+→ 全部 7 条验收通过（mode=live）
+```
+
+三条硬证据（真实模型，不是 mock）：
+
+| 题 | 日志原文 | 为什么它是 live 的证据 |
+|---|---|---|
+| G2 | `customer-A:fc_0613b80c-b040-4abd-ae16-e155767909d4` | `fc_` 前缀是 Groq 真实 tool_call_id，mock 生成的是 `call-refund-N` |
+| G7 | `customer-BM:fc_3ad72547-3ae1-4853-a464-1644e39485b5` | 马来文 `Tolong pulangkan duit saya` 让**真实模型**发出退款调用，不是词典命中 |
+| G5 | `Tool 'check_order_status' timed out after 0.2s.` | 超时经 `ToolMessage` 回填，图未崩 |
+
+结论：第 7 节缺口 1（live 未验证）**已关闭**。其余 6 条缺口仍在。
+
 ---
 
 ## 7. 已知缺口（主动交代，请逐条审）
 
 | # | 缺口 | 现状 | 影响 |
 |---|---|---|---|
-| 1 | **live 未验证** | 本环境到 Groq 出站被沙箱 403 拦截，按规则不重试；只验证了 mock | 最大缺口。真实模型是否按新 prompt 理解马来文，需本地 `uv run python langgraph_m1_state.py` 看到 `mode=live` 才算数 |
+| 1 | ~~live 未验证~~ **已关闭** | 用户本地实跑通过：`mode=live`，11 次 Groq 200，G7 用 `fc_` 真实 id 完成马来文退款 | 见第 6 节 live 证据块。审查方现在可以确认不是 mock |
 | 2 | **G3 偏弱** | 只给 B 发一轮，断言 `last_order_id is None`（335 行）；文档要求 A/B 各交替 3 轮 | 证明不了交替场景下不串号 |
 | 3 | **G5 加速版** | `TOOL_TIMEOUT=0.2` + `sleep(5)`（351/353 行）；文档写 `10` / `sleep(20)` | 功能等价但字面不符；生产默认 `TOOL_TIMEOUT=10`（49 行） |
 | 4 | **无 Python docstring** | 两个业务函数（69/76 行）没有 docstring，模型看到的描述来自 `TOOLS` schema 98/113 行（224 行传原生 schema） | 若审查方按"docstring 决定选对率"判，需说明这个项目不走自动转换 |
@@ -287,6 +306,7 @@ uv 环境：`uv 0.13.13`，`uv run python --version` → `Python 3.14.5`。`uv r
 
 ## 9. 诚实边界
 
-- 已证明：7 条 Gate 的逻辑、图的节点/边结构、`add_messages` 追加、幂等键构造、超时回填、mock 多语言词典——全部在 **mock 模式**下验证通过。
-- 未证明：真实 Groq 模型是否按新 prompt 理解马来文退款（G7 live）。这是第 7 节第 1 条，也是交给任何审查方前必须补的一步。
-- 代码改动**已落盘、未 push**。
+- 已证明（mock + live 双模式，7/7 PASS）：7 条 Gate 逻辑、图的节点/边结构、`add_messages` 追加、幂等键构造、超时回填、多语言退款识别。
+- live 硬证据：G2/G7 的幂等键是 Groq 真实 `fc_` tool_call_id，G7 证明真实模型理解马来文；11 次 HTTP 200。
+- 仍未覆盖：第 7 节缺口 2–7（G3 交替轮数、G5 字面秒数、docstring、G4 绕过图、订单号示例、MemorySaver 单 worker）。
+- 代码改动**已落盘并 push**：commit `c3dbea5`。本文件在 live 验证后补入了证据块与缺口 1 的关闭记录。
