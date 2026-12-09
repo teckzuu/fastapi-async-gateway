@@ -321,23 +321,43 @@ async def run_acceptance() -> None:
     assert any("Refund submitted" in str(m.content) for m in turn2["messages"] if isinstance(m, ToolMessage))
     passed.append("G2 同一 thread 继承订单号并完成退款")
 
-    # G3：不同 thread 之间要隔离
+    # G3：不同 thread 之间要隔离。A/B 交替各 3 轮，
+    # 最后断言 A 的账本里没有 B 的单号、B 的账本里没有 A 的单号。
+    # 单测一轮证明不了交替场景下不串号——必须让两边都攒够历史再查。
     cfg_b = {"configurable": {"thread_id": "customer-B"}}
-    turn_b = await graph.ainvoke(
-        {
-            "messages": [HumanMessage(content="Hello, any update?")],
-            "last_order_id": None,
-            "refund_status": None,
-            "thread_id": "customer-B",
-        },
-        cfg_b,
-    )
-    assert turn_b.get("last_order_id") is None
-    passed.append("G3 跨 thread 隔离")
+    # 只传 messages + thread_id：last_order_id / refund_status 交给 MemorySaver
+    # 从 checkpoint 回填。若这里显式传 None，会覆盖上一轮的账本；而真实模型
+    # 看到历史里已查过同一单号时可能不再调工具，字段被清空后就再没人写回，
+    # 于是最后拿到 None（mock 每次都调工具，掩盖了这个差异）。
+    for turn in range(3):
+        await graph.ainvoke(
+            {
+                "messages": [HumanMessage(content=f"[A{turn}] Check order SO-12345")],
+                "thread_id": "customer-A",
+            },
+            cfg_a,
+        )
+        await graph.ainvoke(
+            {
+                "messages": [HumanMessage(content=f"[B{turn}] Check order SO-67890")],
+                "thread_id": "customer-B",
+            },
+            cfg_b,
+        )
+    state_a = graph.get_state(cfg_a).values
+    state_b = graph.get_state(cfg_b).values
+    assert state_a["last_order_id"] == "SO-12345", state_a.get("last_order_id")
+    assert state_b["last_order_id"] == "SO-67890", state_b.get("last_order_id")
+    assert "SO-67890" not in " ".join(str(m.content) for m in state_a["messages"])
+    assert "SO-12345" not in " ".join(str(m.content) for m in state_b["messages"])
+    passed.append("G3 跨 thread 隔离（A/B 交替各 3 轮）")
 
-    # G4：幂等键阻止重复退款
+    # G4：幂等键阻止重复退款。只测函数层的去重，不走图；
+    # 图内幂等键由 G2/G7 的真实 fc_ tool_call_id 证明。
+    # 前缀刻意用 g4-direct:，不污染 customer-A 命名空间——否则 G4 手动写进去的键
+    # 会喂饱 G6 的前缀断言，让 G6 变成假测。
     before = len(REFUNDS)
-    key = "customer-A:call-refund-G4"
+    key = "g4-direct:call-refund-G4"
     r1 = await submit_refund_request("SO-12345", key)
     r2 = await submit_refund_request("SO-12345", key)
     assert len(REFUNDS) == before + 1
@@ -346,28 +366,42 @@ async def run_acceptance() -> None:
 
     # G5：超时要返回 ToolMessage，而不是抛异常。
     # 临时把全局超时缩到 0.2 秒，让这道题 0.2 秒跑完，而不是等 10 秒。
+    # 用 try/finally 包住：任何一步 assert 失败，恢复代码仍会执行，
+    # 否则被掉包的慢工具和 0.2s 超时会污染后面的 G6/G7。
     global TOOL_TIMEOUT
     original_timeout = TOOL_TIMEOUT
-    TOOL_TIMEOUT = 0.2
     original = TOOL_FUNCS["check_order_status"]
-    TOOL_FUNCS["check_order_status"] = lambda args: asyncio.sleep(5)
-    slow_cfg = {"configurable": {"thread_id": "slow-test"}}
-    slow = await graph.ainvoke(
-        {
-            "messages": [HumanMessage(content="Check order SO-67890")],
-            "last_order_id": None,
-            "refund_status": None,
-            "thread_id": "slow-test",
-        },
-        slow_cfg,
-    )
-    assert any("timed out" in str(m.content) for m in slow["messages"] if isinstance(m, ToolMessage))
-    TOOL_FUNCS["check_order_status"] = original
-    TOOL_TIMEOUT = original_timeout
+    try:
+        TOOL_TIMEOUT = 0.2
+        TOOL_FUNCS["check_order_status"] = lambda args: asyncio.sleep(5)
+        slow_cfg = {"configurable": {"thread_id": "slow-test"}}
+        slow = await graph.ainvoke(
+            {
+                "messages": [HumanMessage(content="Check order SO-67890")],
+                "last_order_id": None,
+                "refund_status": None,
+                "thread_id": "slow-test",
+            },
+            slow_cfg,
+        )
+        assert any("timed out" in str(m.content) for m in slow["messages"] if isinstance(m, ToolMessage))
+    finally:
+        TOOL_FUNCS["check_order_status"] = original
+        TOOL_TIMEOUT = original_timeout
     passed.append("G5 工具超时返回 ToolMessage")
 
-    # G6：幂等键里真的是 thread_id，而不是 "default"
-    assert any(k.startswith("customer-A:") for k in REFUNDS), list(REFUNDS)
+    # G6：幂等键里真的是 thread_id + 真实 tool_call_id，而不是 "default"。
+    # 必须同时满足两个条件，否则会是假测：
+    #   1) G4 现在用 g4-direct: 前缀，不会往 customer-A: 里塞键来喂饱本断言；
+    #   2) 光看 customer-A: 前缀还不够——图内键还应带模型生成的调用 id 特征
+    #      （live: fc_xxx / mock: call-refund-N）。
+    refund_keys = list(REFUNDS)
+    assert any(
+        k.startswith("customer-A:") and ("fc_" in k or "call-refund-" in k)
+        for k in refund_keys
+    ), refund_keys
+    # 反向断言：一旦 thread_id 没进 state，键会退化成 default:xxx，这里当场挂。
+    assert not any(k.startswith("default:") for k in refund_keys), refund_keys
     passed.append("G6 幂等键使用真实 thread_id")
 
     # G7：马来文退款请求也能识别（真实模型调用）
