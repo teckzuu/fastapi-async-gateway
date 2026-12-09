@@ -58,7 +58,7 @@ client = (
 SYSTEM_PROMPT = """You are a Malaysian e-commerce support agent.
 - Use check_order_status when the user asks about an order.
 - Use submit_refund_request when the user asks for a refund.
-- If the user says "refund" without an order number, reuse the order number from earlier in the conversation.
+- If the user asks for a refund in English, Chinese or Malay (e.g. "refund", "退款", "pulangkan duit", "bayar balik") without an order number, reuse the order number from earlier in the conversation.
 - Never invent order data. If a tool reports an error, tell the user plainly.
 """
 
@@ -174,12 +174,15 @@ def _mock_agent(state: AgentState) -> AIMessage:
     text = " ".join(
         str(m.content) for m in state["messages"] if isinstance(m, HumanMessage)
     )
-    has_tool_result = any(isinstance(m, ToolMessage) for m in state["messages"])
+    # Only the LAST message being a ToolMessage means "tool just ran, give final answer".
+    # Scanning the whole history would skip tool calls on every later turn.
+    has_tool_result = bool(state["messages"]) and isinstance(state["messages"][-1], ToolMessage)
     order_match = re.search(r"SO-\d+", text, re.IGNORECASE)
     order_id = order_match.group(0).upper() if order_match else state.get("last_order_id")
 
     if not has_tool_result and order_id:
-        wants_refund = "退款" in text or "refund" in text.lower()
+        refund_words = ("退款", "refund", "pulangkan", "bayar balik", "wang balik")
+        wants_refund = any(w in text.lower() for w in refund_words)
         if wants_refund:
             return AIMessage(
                 content="",
@@ -287,19 +290,19 @@ def build_graph() -> Any:
 
 
 # ---------------------------------------------------------------------------
-# Acceptance checks for Milestone 1
+# Agent 编排模块的验收题（6 条）
 # ---------------------------------------------------------------------------
 async def run_acceptance() -> None:
     graph = build_graph()
     passed: list[str] = []
 
-    # Gate 1: no demo weather tool remains
+    # G1：确认没留下演示用的天气工具
     tool_names = {t["function"]["name"] for t in TOOLS}
     assert "get_weather" not in tool_names
     assert tool_names == {"check_order_status", "submit_refund_request"}
-    passed.append("G1 business tools replace get_weather")
+    passed.append("G1 业务工具已替换掉天气工具")
 
-    # Gate 2: same thread remembers the order number on a later turn
+    # G2：同一个 thread 在后续轮次还记得订单号
     cfg_a = {"configurable": {"thread_id": "customer-A"}}
     await graph.ainvoke(
         {
@@ -316,9 +319,9 @@ async def run_acceptance() -> None:
     )
     assert turn2["last_order_id"] == "SO-12345", turn2.get("last_order_id")
     assert any("Refund submitted" in str(m.content) for m in turn2["messages"] if isinstance(m, ToolMessage))
-    passed.append("G2 same thread inherits order id and refunds")
+    passed.append("G2 同一 thread 继承订单号并完成退款")
 
-    # Gate 3: different threads stay isolated
+    # G3：不同 thread 之间要隔离
     cfg_b = {"configurable": {"thread_id": "customer-B"}}
     turn_b = await graph.ainvoke(
         {
@@ -330,19 +333,19 @@ async def run_acceptance() -> None:
         cfg_b,
     )
     assert turn_b.get("last_order_id") is None
-    passed.append("G3 cross-thread isolation")
+    passed.append("G3 跨 thread 隔离")
 
-    # Gate 4: idempotency key prevents a duplicate refund
+    # G4：幂等键阻止重复退款
     before = len(REFUNDS)
-    key = "customer-A:call-refund-5"
+    key = "customer-A:call-refund-G4"
     r1 = await submit_refund_request("SO-12345", key)
     r2 = await submit_refund_request("SO-12345", key)
     assert len(REFUNDS) == before + 1
     assert "idempotent hit" in r2
-    passed.append("G4 idempotency key blocks double refund")
+    passed.append("G4 幂等键阻止重复退款")
 
-    # Gate 5: timeout returns a tool message, not an exception.
-    # Temporarily shrink the global timeout so the check runs in 0.2s, not 10s.
+    # G5：超时要返回 ToolMessage，而不是抛异常。
+    # 临时把全局超时缩到 0.2 秒，让这道题 0.2 秒跑完，而不是等 10 秒。
     global TOOL_TIMEOUT
     original_timeout = TOOL_TIMEOUT
     TOOL_TIMEOUT = 0.2
@@ -361,14 +364,32 @@ async def run_acceptance() -> None:
     assert any("timed out" in str(m.content) for m in slow["messages"] if isinstance(m, ToolMessage))
     TOOL_FUNCS["check_order_status"] = original
     TOOL_TIMEOUT = original_timeout
-    passed.append("G5 tool timeout becomes ToolMessage")
+    passed.append("G5 工具超时返回 ToolMessage")
 
-    # Gate 6: the idempotency key actually carries thread_id, not "default"
+    # G6：幂等键里真的是 thread_id，而不是 "default"
     assert any(k.startswith("customer-A:") for k in REFUNDS), list(REFUNDS)
-    passed.append("G6 idempotency key uses real thread_id")
+    passed.append("G6 幂等键使用真实 thread_id")
+
+    # G7：马来文退款请求也能识别（真实模型调用）
+    cfg_bm = {"configurable": {"thread_id": "customer-BM"}}
+    await graph.ainvoke(
+        {
+            "messages": [HumanMessage(content="Check order SO-12345")],
+            "last_order_id": None,
+            "refund_status": None,
+            "thread_id": "customer-BM",
+        },
+        cfg_bm,
+    )
+    bm = await graph.ainvoke(
+        {"messages": [HumanMessage(content="Tolong pulangkan duit saya")], "thread_id": "customer-BM"},
+        cfg_bm,
+    )
+    assert any("Refund submitted" in str(m.content) for m in bm["messages"] if isinstance(m, ToolMessage))
+    passed.append("G7 马来文退款被正确识别")
 
     print("\n".join(f"PASS  {p}" for p in passed))
-    print(f"\nAll {len(passed)} Milestone 1 gates passed (mode={'mock' if USE_MOCK else 'live'}).")
+    print(f"\n全部 {len(passed)} 条验收通过（mode={'mock' if USE_MOCK else 'live'}）。")
 
 
 if __name__ == "__main__":
