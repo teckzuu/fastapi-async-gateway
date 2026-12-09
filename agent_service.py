@@ -80,16 +80,16 @@ async def stream_agent_response(user_prompt: str):
         {"role": "user", "content": user_prompt},
     ]
 
-    # 【标准 Agent 循环】：最多允许模型连续调用 5 轮工具，直到它拿齐所有资料不再调用工具为止！
+    # Standard agent loop: allow up to 5 consecutive tool-call rounds until the model stops requesting tools.
     for _ in range(5):
         resp = await create_completion_with_retry(messages=messages, tools=TOOLS_SCHEMA, stream=False)
         msg = resp.choices[0].message
 
-        # 如果模型没有点菜（不再需要调用工具），跳出循环，准备流式输出最终回答！
+        # If the model no longer requests tools, break and stream the final answer.
         if not msg.tool_calls:
             break
 
-        # 把模型的点菜指令追加进历史记录
+        # Append the model's tool-call instructions to the conversation history
         messages.append({
             "role": "assistant",
             "content": msg.content or "",
@@ -103,7 +103,7 @@ async def stream_agent_response(user_prompt: str):
             ],
         })
 
-        # 执行这一轮的所有工具调用，并把结果回填
+        # Execute every tool call in this round and append results back as tool messages
         for tool_call in msg.tool_calls:
             args = json.loads(tool_call.function.arguments)
             city = args.get("city", "")
@@ -117,7 +117,7 @@ async def stream_agent_response(user_prompt: str):
                 "content": tool_result,
             })
 
-    # 拿齐所有城市天气后，传入 tools=TOOLS_SCHEMA 和 tool_choice="none"（或直接生成文本）流式吐出最终回答
+    # All tool results collected: force text generation with tool_choice="none" and stream the answer
     stream = await client.chat.completions.create(
         model=DEFAULT_MODEL,
         messages=messages,

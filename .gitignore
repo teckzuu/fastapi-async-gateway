@@ -12,3 +12,6 @@ wheels/
 .env
 .venv/
 logs/
+
+# Local study notes (Chinese) — kept locally, not part of the public repo
+LEARNING_SUMMARY.md
