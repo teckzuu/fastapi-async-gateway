@@ -1,0 +1,9 @@
+FROM python:3.14-slim
+WORKDIR /app
+COPY requirements-review.txt ./
+RUN pip install --no-cache-dir -r requirements-review.txt && useradd --create-home demo
+COPY identity.py review.py review.html refund_client.py refund_mcp.py refund_store.py langgraph_m1_state.py ./
+ENV PYTHON_DOTENV_DISABLED=1 POLICY_OFFLINE=1 REFUND_MODE=mcp TOOL_TIMEOUT=40 PYTHONDONTWRITEBYTECODE=1
+USER demo
+EXPOSE 8001
+CMD ["python", "-m", "uvicorn", "review:app", "--host", "0.0.0.0", "--port", "8001"]

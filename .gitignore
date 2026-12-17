@@ -15,3 +15,12 @@ logs/
 
 # Local study notes (Chinese) — kept locally, not part of the public repo
 LEARNING_SUMMARY.md
+
+refunds.sqlite3*
+
+.venv-review/
+.venv-preview/
+
+*.sqlite3*
+.env.*
+!.env.example

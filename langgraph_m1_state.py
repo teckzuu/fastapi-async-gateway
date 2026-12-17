@@ -23,6 +23,7 @@ import os
 import re
 from typing import Annotated, Any, TypedDict
 
+from refund_store import ORDERS
 from dotenv import load_dotenv
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
 from langgraph.checkpoint.memory import MemorySaver
@@ -37,10 +38,6 @@ logger = logging.getLogger("agent.m1")
 # ---------------------------------------------------------------------------
 # Business data (in-memory stand-ins for the order / refund services)
 # ---------------------------------------------------------------------------
-ORDERS: dict[str, dict[str, Any]] = {
-    "SO-12345": {"status": "shipped", "amount": 259.00},
-    "SO-67890": {"status": "delivered", "amount": 89.90},
-}
 REFUNDS: dict[str, dict[str, Any]] = {}  # idempotency_key -> refund record
 
 LLM_API_KEY = os.getenv("LLM_API_KEY")
@@ -74,6 +71,10 @@ async def check_order_status(order_id: str) -> str:
 
 
 async def submit_refund_request(order_id: str, idempotency_key: str) -> str:
+    if os.getenv("REFUND_MODE") == "mcp":
+        from refund_client import queue_refund
+        state = await queue_refund(order_id.strip().upper())
+        return f"Mock refund review: {state}. No payment executed."
     # The UNIQUE constraint in a real DB is the authoritative guard; this dict
     # mirrors it so the demo shows the same behaviour.
     if idempotency_key in REFUNDS:
@@ -171,16 +172,15 @@ def _openai_messages(messages: list[BaseMessage]) -> list[dict[str, Any]]:
 
 def _mock_agent(state: AgentState) -> AIMessage:
     """Deterministic offline stand-in so M1 can be verified without an API key."""
-    text = " ".join(
-        str(m.content) for m in state["messages"] if isinstance(m, HumanMessage)
-    )
-    # Only the LAST message being a ToolMessage means "tool just ran, give final answer".
-    # Scanning the whole history would skip tool calls on every later turn.
-    has_tool_result = bool(state["messages"]) and isinstance(state["messages"][-1], ToolMessage)
+    # Only the current instruction can authorize a new request.
+    text = next((str(m.content) for m in reversed(state["messages"])
+                 if isinstance(m, HumanMessage)), "")
+    if state["messages"] and isinstance(state["messages"][-1], ToolMessage):
+        return AIMessage(content=str(state["messages"][-1].content))
     order_match = re.search(r"SO-\d+", text, re.IGNORECASE)
     order_id = order_match.group(0).upper() if order_match else state.get("last_order_id")
 
-    if not has_tool_result and order_id:
+    if order_id:
         refund_words = ("退款", "refund", "pulangkan", "bayar balik", "wang balik")
         wants_refund = any(w in text.lower() for w in refund_words)
         if wants_refund:
@@ -253,10 +253,15 @@ async def tools_node(state: AgentState) -> dict[str, Any]:
         # interrupt()/resume replays this node; the key makes the replay safe.
         if name == "submit_refund_request":
             args["idempotency_key"] = f"{state.get('thread_id', 'default')}:{tc['id']}"
-            updates["refund_status"] = "submitted"
+            updates["refund_status"] = "unconfirmed"
 
         try:
             content = await asyncio.wait_for(TOOL_FUNCS[name](args), timeout=TOOL_TIMEOUT)
+            if name == "submit_refund_request":
+                if content.startswith("Mock refund review: "):
+                    updates["refund_status"] = content.split(": ", 1)[1].split(".")[0]
+                elif content.startswith(("Refund submitted", "Refund already submitted")):
+                    updates["refund_status"] = "submitted"
         except asyncio.TimeoutError:
             content = f"Tool '{name}' timed out after {TOOL_TIMEOUT}s. Tell the user; do not retry automatically."
         except Exception as exc:  # tool failures become model-visible context
@@ -275,9 +280,12 @@ def should_continue(state: AgentState) -> str:
     return END
 
 
-def build_graph() -> Any:
+def build_graph(offline=False) -> Any:
+    def local_agent(state: AgentState):
+        return {"messages": [_mock_agent(state)]}
+
     builder = StateGraph(AgentState)
-    builder.add_node("agent", agent_node)
+    builder.add_node("agent", local_agent if offline else agent_node)
     builder.add_node("tools", tools_node)
     builder.add_edge(START, "agent")
     builder.add_conditional_edges(

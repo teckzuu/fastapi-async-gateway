@@ -1,0 +1,59 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Order desk · Refund review</title><style>
+*{box-sizing:border-box}body{margin:0;background:#f2f4f8;color:#152636;font:16px/1.6 system-ui}header{background:#12293b;color:white;padding:20px 6%;font-weight:700}header span{float:right;color:#92edd7;font-weight:500}main{max-width:940px;margin:6vh auto;padding:0 22px}h1{font-size:clamp(30px,5vw,46px);letter-spacing:-.05em;margin:0}p,small{color:#536675}article,form{background:white;padding:24px;border:1px solid #dce3e7;border-radius:14px;margin:18px 0}form{display:flex;gap:12px;flex-wrap:wrap}button,input,select{font:inherit;border:1px solid #c6d2da;padding:10px 16px;border-radius:8px}input{flex:1;min-width:130px}button{background:#086857;color:white;cursor:pointer;border:none;font-weight:600;margin-right:6px}button.alt{background:#fbe8e6;color:#942b23}b{float:right}h2{font-size:21px;margin:0}li{margin:8px;color:#355069}output{color:#91251f}button:disabled{opacity:.5}
+details{padding:14px 0}summary{cursor:pointer;font-weight:600}.step{border-left:3px solid #079579;padding:7px 12px;margin:4px 0;background:#f1f8f6;font-size:14px;overflow-wrap:anywhere}#who{align-self:center}input{max-width:100%}select{max-width:100%}#orders.compact{border:0;background:none;padding:0;margin:0;justify-content:flex-end}#orders.compact button{font-size:14px;padding:6px 12px}form:has(#exit:not([hidden])){justify-content:space-between}#who{order:-1}</style><header>◈ &nbsp; Order desk <span>Sandbox · MYR</span></header>
+<main><h1>Refund review</h1><p>Check the order, request a full refund through MCP, then sign in as a reviewer to decide. No money moves.</p>
+<form><input id="username" placeholder="Username" aria-label="Username" autocomplete="username">
+<input id="password" type="password" autocomplete="current-password" placeholder="Password" aria-label="Password">
+<button type="button" id="login">Sign in</button><button type="button" id="exit" hidden>Sign out</button><span id="who"></span></form>
+<form id="orders"><select aria-label="Workspace" id="role"><option>Requester</option><option>Reviewer</option></select><input type="password" required placeholder="Workspace key" aria-label="Workspace key" id="key"><button>Load orders</button></form>
+<output role="status"></output><section></section></main>
+<script>
+const $=s=>document.querySelector(s), list=$('section'), note=$('output');
+let busy=false,session='';
+$('#login').onclick=async()=>{
+ try{
+  const r=await fetch('/api/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username:$('#username').value,password:$('#password').value})});
+  if(!r.ok)throw Error('Check your credentials and account configuration.');
+  const d=await r.json();session=d.token;$('#orders').className='compact';$('#role').selectedIndex=Number(d.role==='reviewer');
+  $('#role').hidden=$('#key').hidden=$('#key').disabled=true;$('#who').textContent=d.username+' · '+d.role;
+  $('#username').hidden=$('#password').hidden=$('#login').hidden=true;$('#exit').hidden=false;run()
+ }catch(e){note.textContent=e.message}finally{$('#password').value=''}
+};
+$('#exit').onclick=()=>location.reload();
+$('form').onsubmit=e=>{e.preventDefault();$('#login').click()};
+
+async function run(path=''){
+ if(busy)return;
+ busy=true;note.textContent=path? 'Saving…':'Loading…';list.replaceChildren();
+ const headers=session?{Authorization:'Bearer '+session}:{'X-Key':$('#key').value};
+ async function call(p,method){
+  const r=await fetch('/orders'+p,{method,headers,cache:'no-store'}), data=await r.json();
+  if(!r.ok)throw Error(data.detail);return data
+ }
+ try{
+  if(path)await call(path,'POST');
+  const rows=await call('','GET');note.textContent='';
+  for(const row of rows){
+   const a=document.createElement('article');list.append(a);
+   const add=(tag,text)=>{const el=document.createElement(tag);el.textContent=text;a.append(el);return el};
+   add('b','RM '+row.amount.toFixed(2));add('h2',row.id);add('small',row.status.toUpperCase());
+   const timeline=add('ol','');
+   for(const e of row.events){const li=document.createElement('li');li.textContent=e.state+' · '+e.created+' UTC';timeline.append(li)}
+   if(row.trace?.length){
+    const details=add('details','');details.open=true;
+    const summary=document.createElement('summary');summary.textContent='Execution timeline';details.append(summary);
+    for(const t of row.trace){
+     const line=document.createElement('div');line.className='step';
+     line.textContent=t.created+' UTC · '+t.actor+' · '+t.step+(t.elapsed?' · +'+t.elapsed+' ms':'');details.append(line)
+    }
+   }
+   const action=(label,code)=>{const btn=add('button',label);btn.onclick=()=>run('/'+row.id+'/'+code);return btn};
+   if(!row.events.length && $('#role').selectedIndex===0)action('Request via MCP','request');
+   if(row.events.at(-1)?.state==='pending' && $('#role').selectedIndex===1){action('Approve','approved');action('Reject','rejected').className='alt'}
+  }
+ }catch(e){note.textContent=e.message}finally{busy=false}
+}
+$('#orders').onsubmit=e=>{e.preventDefault();run()};
+$('#role').onchange=()=>{list.replaceChildren();$('#key').value=''};
+</script></html>

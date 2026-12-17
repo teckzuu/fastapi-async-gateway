@@ -2,3 +2,5 @@
 .git
 .env
 logs
+
+refunds.sqlite3*
