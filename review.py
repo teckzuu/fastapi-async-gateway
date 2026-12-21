@@ -10,7 +10,10 @@ from fastapi.responses import FileResponse
 from refund_client import operator, queue_refund
 from refund_store import ORDERS, snapshot, transition, trace
 
+from learn_mcp import router as learn_router
+
 app = FastAPI(title="Order desk")
+app.include_router(learn_router)
 
 
 app.post("/api/login")(identity.login)

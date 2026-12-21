@@ -7,7 +7,7 @@ details{padding:14px 0}summary{cursor:pointer;font-weight:600}.step{border-left:
 <input id="password" type="password" autocomplete="current-password" placeholder="Password" aria-label="Password">
 <button type="button" id="login">Sign in</button><button type="button" id="exit" hidden>Sign out</button><span id="who"></span></form>
 <form id="orders"><select aria-label="Workspace" id="role"><option>Requester</option><option>Reviewer</option></select><input type="password" required placeholder="Workspace key" aria-label="Workspace key" id="key"><button>Load orders</button></form>
-<output role="status"></output><section></section></main>
+<output role="status"></output><section></section>
 <script>
 const $=s=>document.querySelector(s), list=$('section'), note=$('output');
 let busy=false,session='';
@@ -56,4 +56,64 @@ async function run(path=''){
 }
 $('#orders').onsubmit=e=>{e.preventDefault();run()};
 $('#role').onchange=()=>{list.replaceChildren();$('#key').value=''};
-</script></html>
+</script>
+<style>
+#learn{border-top:1px solid #c6d2da;margin:36px 0 64px;padding-top:26px}
+#learn form{display:block}#learn label{display:inline-block;margin:4px 8px 12px 0}
+#learn select{display:block;margin-top:4px}#learn a{color:#086857;font-weight:650}
+#learn li{overflow-wrap:anywhere}#learn ol{padding-left:18px}#learn p{margin:6px 0 16px}
+#learn .event{font:14px/1.7 ui-monospace,monospace}#learnStatus{font-weight:600}
+</style>
+<section id="learn" aria-labelledby="learnTitle">
+<small>EXTERNAL MCP &nbsp; / &nbsp; MICROSOFT LEARN</small>
+<h2 id="learnTitle">Technical Documentation Assistant</h2>
+<p>Search public documentation. Only the selected topic and focus go to Microsoft Learn.</p>
+<form id="learnForm">
+<label>Technology<select id="topic" required></select></label>
+<label>Focus<select id="focus" required></select></label>
+<label><input id="offline" type="checkbox" style="min-width:0"> Offline bookmarks</label>
+<p id="preview"></p><button id="searchLearn" disabled>Search Microsoft Learn</button>
+</form>
+<div id="learnStatus" role="status"></div>
+<ol id="sources"></ol><div id="events" aria-live="polite"></div>
+</section>
+<script>
+(()=>{
+ const form=$('#learnForm'),topic=$('#topic'),focus=$('#focus'),offline=$('#offline');
+ const status=$('#learnStatus'),events=$('#events'),sources=$('#sources'),btn=$('#searchLearn');
+ function preview(){
+  $('#preview').textContent=offline.checked?'Offline · saved topic overview only': 'Public search · '+topic.value+' '+focus.value;
+  focus.disabled=offline.checked;
+  btn.textContent=offline.checked?'Show bookmark':'Search Microsoft Learn';
+ }
+ form.onchange=preview;
+ fetch('/docs-search/options',{credentials:'omit'}).then(r=>r.json()).then(d=>{
+  d.topics.forEach(t=>topic.add(new Option(t,t)));
+  d.focus.forEach(t=>focus.add(new Option(t,t)));
+  preview();btn.disabled=false;
+ }).catch(()=>status.textContent='Search options unavailable. Reload the page.');
+ form.onsubmit=async e=>{
+  e.preventDefault();btn.disabled=true;events.replaceChildren();sources.replaceChildren();
+  status.textContent=offline.checked?'Loading bookmark…':'Searching Microsoft Learn…';
+  const body=JSON.stringify({topic:topic.value,focus:focus.value,offline:offline.checked});
+  topic.disabled=focus.disabled=offline.disabled=true;
+  try{
+   const res=await fetch('/docs-search',{method:'POST',credentials:'omit',headers:{'Content-Type':'application/json'},body,signal:AbortSignal.timeout(24000)});
+   if(!res.ok)throw Error();
+   const data=await res.json();
+   status.textContent=data.mode==='offline'?'Offline bookmark':data.results.length?'Live Microsoft Learn results':'No matching documentation found.';
+   for(const row of data.results){
+    const li=document.createElement('li'),link=document.createElement('a'),p=document.createElement('p');
+    link.href=row.url;link.textContent=row.title;link.target='_blank';link.rel='noopener noreferrer';
+    p.textContent=row.excerpt;li.append(link,p);sources.append(li);
+   }
+   for(const event of data.events){
+    const line=document.createElement('div');line.className='event';
+    line.textContent='+'+event.ms+' ms · '+event.message;events.append(line);
+   }
+  }catch{status.textContent='Search unavailable. Check the local server and try Offline bookmarks.'}
+  finally{btn.disabled=topic.disabled=offline.disabled=false;preview()}
+ };
+})();
+</script>
+</main></html>
